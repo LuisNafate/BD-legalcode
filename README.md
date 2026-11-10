@@ -10,13 +10,13 @@ PostgreSQL es la autoridad transaccional. MongoDB es la autoridad del cuerpo doc
 
 ## Desarrollo local
 
-Con Docker activo, ejecuta desde la raíz en PowerShell:
+Con Docker activo, ejecuta en PowerShell desde la carpeta que contiene `compose.yaml` (`database/` en el proyecto completo).
 
 ```powershell
-Copy-Item database/.env.example database/.env
-# Edita database/.env con contraseñas locales antes de continuar.
-docker compose --env-file database/.env -f database/compose.yaml up -d --wait
-docker compose --env-file database/.env -f database/compose.yaml ps
+Copy-Item .env.example .env
+# Edita .env con contraseñas locales antes de continuar.
+docker compose --env-file .env -f compose.yaml up -d --wait
+docker compose --env-file .env -f compose.yaml ps
 ```
 
 Ejecuta la copia inicial una sola vez. PostgreSQL escucha en `127.0.0.1:5432`, con base `legalcode`. MongoDB escucha en `127.0.0.1:27017` y autentica la cuenta de arranque contra `admin`. Los puertos se pueden cambiar en `.env`.

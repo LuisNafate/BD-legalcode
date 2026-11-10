@@ -25,10 +25,10 @@ Las dos FKs por tipo usan una columna generada de valor constante. El ORM puede 
 
 ## Prueba con Docker
 
-Desde la raíz, usa un `database/.env` local siguiendo el README de BD. Elige un nombre de base de prueba nuevo para cada ejecución.
+Ejecuta desde la carpeta que contiene `compose.yaml`, con un `.env` local configurado según el README de BD. El ejemplo genera un nombre de base de prueba nuevo en cada ejecución.
 
 ```powershell
-$compose = @('compose', '--env-file', 'database/.env', '-f', 'database/compose.yaml')
+$compose = @('compose', '--env-file', '.env', '-f', 'compose.yaml')
 $testDb = 'legalcode_hito1_' + [guid]::NewGuid().ToString('N')
 docker @compose up -d --wait
 if ($LASTEXITCODE) { throw 'Docker Compose no inició los motores' }
@@ -36,9 +36,10 @@ docker @compose exec -T postgres createdb -U legalcode_dev $testDb
 if ($LASTEXITCODE) { throw 'No se creó la base de prueba' }
 
 $sqlFiles = @(
-    'database/postgres/migrations/draft/001_identity.sql'
-    'database/postgres/migrations/draft/002_registration_evidence.sql'
-    'database/postgres/tests/hito1_constraints.sql'
+    'postgres/migrations/draft/001_identity.sql'
+    'postgres/migrations/draft/002_registration_evidence.sql'
+    'postgres/migrations/draft/003_idempotency.sql'
+    'postgres/tests/hito1_constraints.sql'
 )
 foreach ($sqlFile in $sqlFiles) {
     Get-Content -Raw $sqlFile |
