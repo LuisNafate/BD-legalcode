@@ -7,3 +7,18 @@ Implementación de la persistencia políglota de LegalCode v2.0.
 - `docs/`: matriz de autoridad, contratos de datos, invariantes y orden de implementación.
 
 PostgreSQL es la autoridad transaccional. MongoDB es la autoridad del cuerpo documental versionado. No se permiten datos personales en MongoDB salvo UUID opacos de propietario cuando sean indispensables para ARCO.
+
+## Desarrollo local
+
+Con Docker activo, ejecuta desde la raíz en PowerShell:
+
+```powershell
+Copy-Item database/.env.example database/.env
+# Edita database/.env con contraseñas locales antes de continuar.
+docker compose --env-file database/.env -f database/compose.yaml up -d --wait
+docker compose --env-file database/.env -f database/compose.yaml ps
+```
+
+Ejecuta la copia inicial una sola vez. PostgreSQL escucha en `127.0.0.1:5432`, con base `legalcode`. MongoDB escucha en `127.0.0.1:27017` y autentica la cuenta de arranque contra `admin`. Los puertos se pueden cambiar en `.env`.
+
+Las credenciales de arranque tienen privilegios administrativos y se inicializan al crear los volúmenes. Las migraciones del primer bloque definirán el acceso de la aplicación. El comando `stop` conserva los datos de desarrollo.
