@@ -1,6 +1,6 @@
 # Idempotencia de registro
 
-[Migración propuesta](../postgres/migrations/draft/003_idempotency.sql). Añade `idempotency_record` como tabla de negocio complementaria al inventario del reporte v2. BD ejecuta `001_identity.sql`, `002_registration_evidence.sql` y luego `003_idempotency.sql`. La prueba de integración con Django sigue al DDL de identidad. El servicio de registro requiere además el DDL definitivo de `outbox_event` antes de habilitarse.
+[Migración propuesta](../postgres/migrations/draft/003_idempotency.sql). Añade `idempotency_record` como tabla de negocio complementaria al inventario del reporte v2. BD ejecuta `001_identity.sql`, `002_registration_evidence.sql` y luego `003_idempotency.sql`. Antes de habilitar registro, aplica también el [DDL de outbox](registration-outbox.md).
 
 ## Persistencia
 
@@ -51,7 +51,7 @@ Programa [la purga](../postgres/maintenance/purge_expired_idempotency.sql) con u
 
 ## Pruebas adversariales
 
-- [Suite SQL](../postgres/tests/hito1_idempotency.sql) para unicidad por alcance, longitudes, combinaciones de estado y resultado, repetición, discrepancia de huella, expiración y rollback con un outbox de prueba. Desde la carpeta que contiene `compose.yaml`, ejecuta `psql -X -v ON_ERROR_STOP=1 -f postgres/tests/hito1_idempotency.sql` conectado a una base desechable con las tres migraciones aplicadas. Usa `-f` para que `\ir` pueda resolver el archivo de purga.
+- [Suite SQL](../postgres/tests/hito1_idempotency.sql) para unicidad por alcance, longitudes, combinaciones de estado y resultado, repetición, discrepancia de huella, expiración y rollback con el outbox real. Desde la carpeta que contiene `compose.yaml`, ejecuta `psql -X -v ON_ERROR_STOP=1 -f postgres/tests/hito1_idempotency.sql` conectado a una base desechable con las cuatro migraciones aplicadas. Usa `-f` para que `\ir` pueda resolver el archivo de purga.
 - En la integración HTTP, lanzar dos altas simultáneas con la misma llave y huella. Comprobar una cuenta, una identidad, una asignación, un juego de evidencias y un evento real de verificación. Repetir con huella diferente y comprobar `409` y el resultado original intacto.
 - Forzar error después de insertar el evento y comprobar rollback de todas las tablas con el outbox real. Reintentar y comprobar que una sola alta llega a completarse.
 - Reintentar antes y después de expirar, con purga concurrente. Verificar que no se elimina una reserva vigente y que la unicidad del correo sigue protegiendo el alta.

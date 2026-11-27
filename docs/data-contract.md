@@ -14,7 +14,7 @@
 | Proyecto y encabezado de auditoría | PostgreSQL | Snapshot histórico por `run_uuid` en MongoDB |
 | Expresiones y diálogos de Lex | PostgreSQL | Ninguna |
 
-## PostgreSQL 17 - 43 tablas por dominio
+## PostgreSQL 17 - 44 tablas de negocio
 
 1. Identidad/acceso: `user_account`, `auth_identity`, `role`, `user_role`.
 2. Privacidad: `legal_document`, `processing_purpose`, `consent`, `document_acceptance`, `privacy_request`, `non_working_day`, `suppression_ledger`.
@@ -23,7 +23,10 @@
 5. Constancias/logros: `certificate`, `generated_document`, `achievement`, `user_achievement`.
 6. Auditor: `software_project`, `audit_run`, `audit_trait`, `audit_run_trait`.
 7. Lex: `lex_expression`, `lex_dialog_node`, `lex_dialog_option`.
-8. Administración/integración: `import_batch`, `import_error`, `outbox_event`, `security_event`, `admin_audit_log`.
+8. Administración/integración: `import_batch`, `import_error`, `outbox_event`, `processed_command`, `security_event`, `admin_audit_log`.
+9. Idempotencia de API: `idempotency_record`, incorporada después del reporte v2.
+
+El inventario completo del reporte tiene 43 tablas e incluye `processed_command`. Con idempotencia son 44 tablas de negocio. El registro técnico `schema_migration` lleva el total físico a 45 antes de las tablas técnicas Django.
 
 ## MongoDB 8.0 - 7 colecciones
 

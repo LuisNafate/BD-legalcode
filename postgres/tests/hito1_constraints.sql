@@ -57,8 +57,9 @@ SELECT pg_temp.expect_error('document version is unique within its type',
       VALUES ('00000000-0000-4000-8000-000000000103', 'TERMS', 'test',
               'https://example.test/other', repeat('c', 64), now())$$, '23505');
 SELECT pg_temp.expect_error('document public UUID must be unique',
-    $$UPDATE legal_document SET public_uuid = '00000000-0000-4000-8000-000000000101'
-      WHERE id = 102$$, '23505');
+    $$INSERT INTO legal_document (public_uuid, doc_type, version, url, sha256, effective_from)
+      VALUES ('00000000-0000-4000-8000-000000000101', 'TERMS', 'test-other',
+              'https://example.test/other', repeat('c', 64), now())$$, '23505');
 SELECT pg_temp.expect_error('purpose public UUID is required',
     $$UPDATE processing_purpose SET public_uuid = NULL WHERE id = 101$$, '23502');
 SELECT pg_temp.expect_error('purpose public UUID must be unique',

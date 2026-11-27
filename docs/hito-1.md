@@ -2,7 +2,7 @@
 
 El borrador implementa identidad, RBAC y evidencia de registro según las secciones 2.4.1, 2.4.2 y 3.1 del reporte v2. Ejecuta `001_identity.sql` antes de `002_registration_evidence.sql`. Cada archivo tiene su propia transacción.
 
-La [propuesta de idempotencia](registration-idempotency.md) añade `003_idempotency.sql` después de esos dos scripts.
+La [migración de idempotencia](registration-idempotency.md) añade `003_idempotency.sql` después de esos dos scripts. Aplica a continuación `004_outbox.sql` para el [evento de verificación](registration-outbox.md).
 
 | Tabla | Tipos clave | Restricciones |
 |---|---|---|
@@ -39,21 +39,32 @@ $sqlFiles = @(
     'postgres/migrations/draft/001_identity.sql'
     'postgres/migrations/draft/002_registration_evidence.sql'
     'postgres/migrations/draft/003_idempotency.sql'
+    'postgres/migrations/draft/004_outbox.sql'
     'postgres/tests/hito1_constraints.sql'
+    'postgres/tests/hito1_outbox.sql'
 )
 foreach ($sqlFile in $sqlFiles) {
     Get-Content -Raw $sqlFile |
         docker @compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U legalcode_dev -d $testDb
     if ($LASTEXITCODE) { throw "Falló $sqlFile" }
 }
+$suiteDir = "/tmp/$testDb"
+docker @compose exec -T postgres mkdir -p $suiteDir
+if ($LASTEXITCODE) { throw 'No se pudo preparar la carpeta de pruebas' }
+docker @compose cp postgres/tests "postgres:${suiteDir}/tests"
+if ($LASTEXITCODE) { throw 'No se pudieron copiar las pruebas' }
+docker @compose cp postgres/maintenance "postgres:${suiteDir}/maintenance"
+if ($LASTEXITCODE) { throw 'No se pudo copiar la purga' }
+docker @compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U legalcode_dev -d $testDb -f "$suiteDir/tests/hito1_idempotency.sql"
+if ($LASTEXITCODE) { throw 'Falló la prueba de idempotencia' }
 docker @compose exec -T postgres psql -X -U legalcode_dev -d $testDb -c 'SELECT count(*) FROM user_account;'
 ```
 
-La suite revierte su transacción. El conteo final esperado es cero. En una base nueva de la instancia aislada PostgreSQL 18.6 con `citext` se aplicaron ambas migraciones y pasaron 24 comprobaciones. El entorno objetivo usa PostgreSQL 17. Docker Compose validó su configuración y la comprobación de arranque de ambos contenedores queda pendiente porque el motor Docker local no responde.
+Las suites revierten sus transacciones. El conteo final esperado es cero. El comando `run-tests.ps1` de la raíz de BD verifica las doce migraciones en PostgreSQL 17 y los siete validadores MongoDB 8. Incluye las suites SQL iniciales y los recorridos de integración descritos en `integration.md`.
 
 ## Acuerdos pendientes con Backend
 
-1. Revisar el campo heredado `last_login` y comprobar el mapeo con una prueba de integración Django–PostgreSQL 17 antes de promover el borrador.
+1. El usuario aprobó provisionalmente el mapeo de `last_login`, la PK interna, `password_hash NOT NULL` y el modelo Django no administrado. Backend ejecuta su comprobación de integración contra el esquema instalado.
 2. Para `LOCAL`, Backend asigna `provider_subject = str(public_uuid)` en formato UUID canónico con guiones. El [contrato de idempotencia](registration-idempotency.md) documenta retención, colisiones y el manejo de `django_session` como tabla técnica.
 3. Confirmar la transacción de alta y el control de versiones vigentes. El servicio debe exigir Términos vigentes y todas las finalidades necesarias en la misma transacción que crea la cuenta y su rol. La cuenta pasa a `ACTIVE` tras verificar el correo según el reporte. El bloqueo tras fallos y el control de asignación `ADMIN` requieren lógica de servicio y pruebas de integración.
 4. Acordar permisos de ejecución por rol técnico, protección de la evidencia y de versiones ya publicadas, cambios de vigencia, actualización de `updated_at` y aprovisionamiento administrativo antes de promover el borrador. Las semillas actuales contienen códigos de rol. Las cuentas reales, textos legales publicados, solicitudes ARCO y validadores MongoDB se incorporan por separado.
