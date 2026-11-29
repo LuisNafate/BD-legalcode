@@ -2,7 +2,7 @@
 
 ![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-336791)
 ![MongoDB 8](https://img.shields.io/badge/MongoDB-8.0-47A248)
-![Migraciones](https://img.shields.io/badge/migraciones-12-087744)
+![Migraciones](https://img.shields.io/badge/migraciones-18-087744)
 
 Persistencia de cursos de derecho digital, aprendizaje, constancias y diagnósticos normativos. Implementa las 43 tablas del reporte v2, una tabla adicional de idempotencia y siete colecciones documentales.
 
@@ -20,6 +20,7 @@ Persistencia de cursos de derecho digital, aprendizaje, constancias y diagnósti
 | Publicación, inmutabilidad y evidencia | 010 |
 | Inicio de intentos y registro idempotente de respuestas | 011 |
 | Integridad operativa y programación de cancelaciones | 012 |
+| Inmutabilidad de finalidades con consentimientos | 018 |
 | MongoDB | Siete validadores estrictos, índices y TTL |
 | Comprobaciones | Suites SQL e integración PostgreSQL 17–MongoDB 8 |
 
@@ -66,6 +67,8 @@ Aplica los catálogos y metadatos de los tres cursos desde PostgreSQL:
 # Con psql configurado para conectarse al entorno de destino.
 psql -X -v ON_ERROR_STOP=1 -f postgres/seeds/001_catalogs.sql
 psql -X -v ON_ERROR_STOP=1 -f postgres/seeds/002_courses.sql
+# Solo desarrollo: Aviso 1.2, Términos 1.0 y finalidades del registro.
+psql -X -v ON_ERROR_STOP=1 -f postgres/seeds/003_registration_documents.sql
 python mongodb/schemas/install.py --database legalcode
 ```
 

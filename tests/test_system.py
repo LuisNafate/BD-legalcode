@@ -267,6 +267,227 @@ class DatabaseIntegration(unittest.TestCase):
         """,(request,))
         self.pg.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
+    def test_consented_purpose_is_historical_evidence(self):
+        user=self.account()
+        def notice(version, start):
+            return self.pg.execute("""
+                INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from)
+                VALUES(%s,'PRIVACY_NOTICE',%s,'https://example.test/aviso',%s,%s) RETURNING id
+            """,(uuid.uuid4(),version,"a"*64,start)).fetchone()[0]
+        def purpose(document, code, description):
+            return self.pg.execute("""
+                INSERT INTO processing_purpose(public_uuid,legal_document_id,code,description,purpose_type)
+                VALUES(%s,%s,%s,%s,'REQUIRED') RETURNING id
+            """,(uuid.uuid4(),document,code,description)).fetchone()[0]
+        now=datetime.now(timezone.utc)
+        first=notice('t-1',now-timedelta(days=1))
+        consented=purpose(first,'ACCOUNT','Synthetic account purpose')
+        unconsented=purpose(first,'DRAFT','Synthetic draft purpose')
+        consent=self.pg.execute("""
+            INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'SIGNUP',now()) RETURNING id
+        """,(user,consented)).fetchone()[0]
+
+        for change in ("description='Changed'","code='RENAMED'","purpose_type='OPTIONAL'",
+                       "public_uuid=gen_random_uuid()"):
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                with self.pg.transaction():
+                    self.pg.execute(f"UPDATE processing_purpose SET {change} WHERE id=%s",(consented,))
+        self.rejected("DELETE FROM processing_purpose WHERE id=%s",(consented,))
+        self.pg.execute("UPDATE processing_purpose SET code=code WHERE id=%s",(consented,))  # Idempotent reruns.
+
+        # A purpose of a notice in force is protected even without consents: a form may have loaded it.
+        for statement in ("UPDATE processing_purpose SET description='Corrected' WHERE id=%s",
+                          "DELETE FROM processing_purpose WHERE id=%s"):
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                with self.pg.transaction():
+                    self.pg.execute(statement,(unconsented,))
+
+        # A notice that is not in force yet can be corrected while its purposes have no consents.
+        draft=notice('t-borrador',now+timedelta(days=30))
+        editable=purpose(draft,'DRAFT','Synthetic draft purpose')
+        self.pg.execute("UPDATE processing_purpose SET description='Corrected' WHERE id=%s",(editable,))
+        self.pg.execute("DELETE FROM processing_purpose WHERE id=%s",(editable,))
+        early=purpose(draft,'EARLY','Synthetic purpose consented before the notice starts')
+        self.pg.execute("INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'PROFILE',now())",
+                        (user,early))
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            with self.pg.transaction():
+                self.pg.execute("UPDATE processing_purpose SET description='Changed' WHERE id=%s",(early,))
+
+        # A changed purpose is published under a new notice version; the old evidence stays intact.
+        self.pg.execute("UPDATE legal_document SET effective_to=%s WHERE id=%s",(now,first))
+        second=notice('t-2',now)
+        replacement=purpose(second,'ACCOUNT','Synthetic account purpose, revised')
+        self.pg.execute("UPDATE consent SET revoked_at=now() WHERE id=%s",(consent,))
+        self.pg.execute("""
+            INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'PROFILE',now())
+        """,(user,replacement))
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            with self.pg.transaction():
+                self.pg.execute("UPDATE processing_purpose SET description='Changed' WHERE id=%s",(consented,))
+        self.assertEqual(self.pg.execute("""
+            SELECT d.version,p.description,c.revoked_at IS NOT NULL FROM consent c
+            JOIN processing_purpose p ON p.id=c.purpose_id JOIN legal_document d ON d.id=p.legal_document_id
+            WHERE c.id=%s
+        """,(consent,)).fetchone(),('t-1','Synthetic account purpose',True))
+
+    def test_consent_and_purpose_edit_are_serialized(self):
+        import threading, time
+        dsn=os.environ["POSTGRES_DSN"]
+        edit="UPDATE processing_purpose SET description='Texto editado' WHERE id=%s"
+        grant="INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'SIGNUP',now())"
+        with psycopg.connect(dsn,autocommit=True) as setup:
+            def fixture():
+                # A short window that starts in 3 s: the purpose stays editable (not in force) during
+                # the race, so only a consent can reject the edit, and the committed rows stop
+                # overlapping any other notice once the window ends (see the wait at the end).
+                notice=setup.execute("""
+                    INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from,effective_to)
+                    VALUES(%s,'PRIVACY_NOTICE',%s,'https://example.test/aviso',%s,
+                           statement_timestamp()+interval '3 seconds',statement_timestamp()+interval '3.5 seconds')
+                    RETURNING id
+                """,(uuid.uuid4(),f"c{uuid.uuid4().hex[:8]}","a"*64)).fetchone()[0]
+                purpose=setup.execute("""
+                    INSERT INTO processing_purpose(public_uuid,legal_document_id,code,description,purpose_type)
+                    VALUES(%s,%s,'ACCOUNT','Texto original','REQUIRED') RETURNING id
+                """,(uuid.uuid4(),notice)).fetchone()[0]
+                user=setup.execute("""
+                    INSERT INTO user_account(public_uuid,email,full_name,password_hash,adult_declared_at)
+                    VALUES(%s,%s,'Synthetic Test','!synthetic',now()) RETURNING id
+                """,(uuid.uuid4(),f"{uuid.uuid4()}@example.test")).fetchone()[0]
+                return purpose,user
+            def race(first_sql,first_args,second_sql,second_args):
+                outcome={}
+                with psycopg.connect(dsn) as first,psycopg.connect(dsn) as second:
+                    first.execute(first_sql,first_args)
+                    def run():
+                        try:
+                            second.execute(second_sql,second_args); second.commit(); outcome["error"]=None
+                        except psycopg.Error as error:
+                            second.rollback(); outcome["error"]=error
+                    worker=threading.Thread(target=run); worker.start(); time.sleep(1)
+                    outcome["blocked"]=worker.is_alive() and setup.execute(
+                        "SELECT wait_event_type='Lock' FROM pg_stat_activity WHERE pid=%s",
+                        (second.info.backend_pid,)).fetchone()[0]
+                    first.commit(); worker.join(timeout=15)
+                return outcome
+            def state(purpose):
+                return setup.execute("""
+                    SELECT description,(SELECT count(*) FROM consent WHERE purpose_id=p.id)
+                    FROM processing_purpose p WHERE id=%s""",(purpose,)).fetchone()
+
+            purpose,user=fixture()  # The consent starts first: the edit waits and is then rejected.
+            outcome=race(grant,(user,purpose),edit,(purpose,))
+            self.assertTrue(outcome["blocked"])
+            self.assertIsInstance(outcome["error"],psycopg.errors.CheckViolation)
+            self.assertEqual(state(purpose),("Texto original",1))
+
+            purpose,user=fixture()  # The edit starts first: the consent waits for the committed text.
+            outcome=race(edit,(purpose,),grant,(user,purpose))
+            self.assertTrue(outcome["blocked"])
+            self.assertIsNone(outcome["error"])
+            self.assertEqual(state(purpose),("Texto editado",1))
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                setup.execute("UPDATE processing_purpose SET description='Otra' WHERE id=%s",(purpose,))
+            setup.execute("UPDATE consent SET revoked_at=now() WHERE user_id=%s AND purpose_id=%s",(user,purpose))
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                setup.execute("UPDATE consent SET revoked_at=now() WHERE user_id=%s AND purpose_id=%s",(user,purpose))
+
+            # Let the committed short windows end so they do not overlap the seeded notice later.
+            while setup.execute("""
+                SELECT EXISTS (SELECT 1 FROM legal_document
+                                WHERE version LIKE 'c%%' AND effective_to > statement_timestamp())
+            """).fetchone()[0]:
+                time.sleep(0.25)
+
+        # The application role keeps the privilege the row lock needs.
+        notice=self.pg.execute("""
+            INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from,effective_to)
+            VALUES(%s,'PRIVACY_NOTICE','app-role','https://example.test/aviso',%s,'2020-01-01','2020-01-02') RETURNING id
+        """,(uuid.uuid4(),"a"*64)).fetchone()[0]
+        purpose=self.pg.execute("""
+            INSERT INTO processing_purpose(public_uuid,legal_document_id,code,description,purpose_type)
+            VALUES(%s,%s,'ACCOUNT','App role','REQUIRED') RETURNING id""",(uuid.uuid4(),notice)).fetchone()[0]
+        user=self.account()
+        self.pg.execute("SET LOCAL ROLE legalcode_app")
+        self.pg.execute(grant,(user,purpose))
+
+    def test_registration_seed_is_idempotent(self):
+        sql=(ROOT/"postgres/seeds/003_registration_documents.sql").read_text(encoding="utf-8")
+        body=sql[sql.index("BEGIN;")+len("BEGIN;"):sql.rindex("COMMIT;")]  # Keep the test transaction open.
+        for _ in range(2):
+            self.pg.execute(body)
+        self.assertEqual(self.pg.execute("""
+            SELECT doc_type,version,url FROM legal_document
+            WHERE public_uuid IN ('50000000-0000-4000-8000-000000000001','50000000-0000-4000-8000-000000000002')
+            ORDER BY doc_type
+        """).fetchall(),[('PRIVACY_NOTICE','1.2','https://legalcode.upchiapas.edu.mx/privacidad'),
+                         ('TERMS','1.0','https://example.test/legalcode/terminos/1.0')])
+        purposes=self.pg.execute("""
+            SELECT p.purpose_type,p.code FROM processing_purpose p JOIN legal_document d ON d.id=p.legal_document_id
+            WHERE d.doc_type='PRIVACY_NOTICE' AND d.version='1.2' ORDER BY p.purpose_type DESC,p.public_uuid
+        """).fetchall()
+        self.assertEqual(purposes,[
+            ('REQUIRED','ACCOUNT'),('REQUIRED','PLATFORM_ACCESS'),('REQUIRED','TEACHER_EVALUATION'),
+            ('REQUIRED','COMPLIANCE_REPORTS'),('REQUIRED','ARCO_REQUESTS'),
+            ('OPTIONAL','SURVEYS'),('OPTIONAL','GROUP_BADGES'),
+        ])  # Aggregate statistics stay out until its consent model is decided.
+
+    def test_registration_seed_stops_on_overlapping_validity(self):
+        sql=(ROOT/"postgres/seeds/003_registration_documents.sql").read_text(encoding="utf-8")
+        body=sql[sql.index("BEGIN;")+len("BEGIN;"):sql.rindex("COMMIT;")]
+        seeded="""
+            SELECT (SELECT count(*) FROM legal_document WHERE public_uuid::text LIKE '50000000-%%'),
+                   (SELECT count(*) FROM processing_purpose WHERE public_uuid::text LIKE '50000000-%%')
+        """
+        snapshot="SELECT doc_type,version,effective_from,effective_to FROM legal_document ORDER BY doc_type,version"
+        def document(doc_type,version,start,end=None):
+            return self.pg.execute("""
+                INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from,effective_to)
+                VALUES(%s,%s,%s,'https://example.test/doc',%s,%s,%s) RETURNING id
+            """,(uuid.uuid4(),doc_type,version,"a"*64,start,end)).fetchone()[0]
+        def stopped(*fragments):
+            before=self.pg.execute(snapshot).fetchall()
+            with self.assertRaises(psycopg.errors.CheckViolation) as raised:
+                with self.pg.transaction():
+                    self.pg.execute(body)
+            message=str(raised.exception)
+            self.assertIn("vigencias superpuestas del mismo tipo",message)
+            for fragment in fragments:
+                self.assertIn(fragment,message)
+            self.assertEqual(self.pg.execute(snapshot).fetchall(),before)  # Nothing partial.
+        now=datetime.now(timezone.utc)
+
+        current=document('PRIVACY_NOTICE','otra',now-timedelta(days=1))
+        stopped("PRIVACY_NOTICE 1.2 [","(semilla) se superpone con PRIVACY_NOTICE otra [")
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(0,0))
+
+        # A version that only takes effect in the future also overlaps the open-ended seed version.
+        self.pg.execute("UPDATE legal_document SET effective_to=now() WHERE id=%s",(current,))
+        future=document('PRIVACY_NOTICE','futura',now+timedelta(days=30))
+        stopped("se superpone con PRIVACY_NOTICE futura [")
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(0,0))
+
+        # Without overlaps (the closed one ended already) it loads, and a rerun is a no-op.
+        self.pg.execute("DELETE FROM legal_document WHERE id=%s",(future,))
+        self.pg.execute(body)
+        loaded=self.pg.execute(snapshot).fetchall()
+        self.pg.execute(body)
+        self.assertEqual(self.pg.execute(snapshot).fetchall(),loaded)
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(2,7))
+
+        # A future version added after loading is reported, and nothing changes.
+        start=now+timedelta(days=10)
+        document('TERMS','siguiente',start)
+        stopped("TERMS 1.0 [","se superpone con TERMS siguiente [")
+
+        # Contiguous intervals are accepted: the seeded version ends when the next one starts.
+        self.pg.execute("UPDATE legal_document SET effective_to=%s WHERE doc_type='TERMS' AND version='1.0'",(start,))
+        before=self.pg.execute(snapshot).fetchall()
+        self.pg.execute(body)
+        self.assertEqual(self.pg.execute(snapshot).fetchall(),before)
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(2,7))
+
     def test_mongo_strict_and_checksum(self):
         now=datetime.now(timezone.utc)
         event={"event_uuid":uuid.uuid4(),"event_type":"test.event","processed_at":now,"expires_at":now+timedelta(days=7)}

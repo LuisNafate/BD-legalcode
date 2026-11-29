@@ -60,7 +60,7 @@ if ($LASTEXITCODE) { throw 'Falló la prueba de idempotencia' }
 docker @compose exec -T postgres psql -X -U legalcode_dev -d $testDb -c 'SELECT count(*) FROM user_account;'
 ```
 
-Las suites revierten sus transacciones. El conteo final esperado es cero. El comando `run-tests.ps1` de la raíz de BD verifica las doce migraciones en PostgreSQL 17 y los siete validadores MongoDB 8. Incluye las suites SQL iniciales y los recorridos de integración descritos en `integration.md`.
+Las suites revierten sus transacciones. El conteo final esperado es cero. El comando `run-tests.ps1` de la raíz de BD verifica las dieciocho migraciones en PostgreSQL 17 y los siete validadores MongoDB 8. Incluye las suites SQL iniciales y los recorridos de integración descritos en `integration.md`.
 
 ## Acuerdos pendientes con Backend
 
