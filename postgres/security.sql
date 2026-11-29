@@ -23,6 +23,11 @@ REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO legalcode_app,legalcode_readonly;
 GRANT USAGE,CREATE ON SCHEMA public TO legalcode_migrator;
 GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA public TO legalcode_app;
+DO $$ BEGIN
+    IF to_regclass('public.django_session') IS NOT NULL THEN
+        GRANT DELETE ON public.django_session TO legalcode_app;
+    END IF;
+END $$;
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO legalcode_app;
 REVOKE UPDATE ON attempt_answer,attempt_item,document_acceptance,suppression_ledger,admin_audit_log,security_event FROM legalcode_app;
 REVOKE ALL ON schema_migration FROM legalcode_app;

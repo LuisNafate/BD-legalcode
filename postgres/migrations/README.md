@@ -3,3 +3,7 @@
 Destino de migraciones versionadas para PostgreSQL 17. Deben ser reversibles cuando la operación lo permita y acompañarse de pruebas de restricciones.
 
 Los archivos 001–012 de `draft/` implementan el modelo completo y conservan la ruta usada al iniciar el proyecto. Aplícalos con `tools/migrate.py` desde la raíz de BD. El migrador registra el hash de cada archivo y serializa las aplicaciones concurrentes. En una base existente que aplicó manualmente scripts iniciales, compara primero el esquema y registra una adopción revisada del historial. Consulta [integración](../../docs/integration.md).
+
+`013_email_verification.sql` agrega la marca de primera verificación del correo.
+El backend la consulta para que un enlace anterior no reactive una cuenta
+deshabilitada.
