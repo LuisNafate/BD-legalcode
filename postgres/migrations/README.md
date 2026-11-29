@@ -7,3 +7,6 @@ Los archivos 001–012 de `draft/` implementan el modelo completo y conservan la
 `013_email_verification.sql` agrega la marca de primera verificación del correo.
 El backend la consulta para que un enlace anterior no reactive una cuenta
 deshabilitada.
+
+`014_certificate_folio.sql` inicializa la secuencia de folios a partir de
+las constancias existentes.
