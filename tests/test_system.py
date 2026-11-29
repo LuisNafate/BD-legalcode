@@ -294,7 +294,25 @@ class DatabaseIntegration(unittest.TestCase):
                     self.pg.execute(f"UPDATE processing_purpose SET {change} WHERE id=%s",(consented,))
         self.rejected("DELETE FROM processing_purpose WHERE id=%s",(consented,))
         self.pg.execute("UPDATE processing_purpose SET code=code WHERE id=%s",(consented,))  # Idempotent reruns.
-        self.pg.execute("UPDATE processing_purpose SET description='Corrected' WHERE id=%s",(unconsented,))
+
+        # A purpose of a notice in force is protected even without consents: a form may have loaded it.
+        for statement in ("UPDATE processing_purpose SET description='Corrected' WHERE id=%s",
+                          "DELETE FROM processing_purpose WHERE id=%s"):
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                with self.pg.transaction():
+                    self.pg.execute(statement,(unconsented,))
+
+        # A notice that is not in force yet can be corrected while its purposes have no consents.
+        draft=notice('t-borrador',now+timedelta(days=30))
+        editable=purpose(draft,'DRAFT','Synthetic draft purpose')
+        self.pg.execute("UPDATE processing_purpose SET description='Corrected' WHERE id=%s",(editable,))
+        self.pg.execute("DELETE FROM processing_purpose WHERE id=%s",(editable,))
+        early=purpose(draft,'EARLY','Synthetic purpose consented before the notice starts')
+        self.pg.execute("INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'PROFILE',now())",
+                        (user,early))
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            with self.pg.transaction():
+                self.pg.execute("UPDATE processing_purpose SET description='Changed' WHERE id=%s",(early,))
 
         # A changed purpose is published under a new notice version; the old evidence stays intact.
         self.pg.execute("UPDATE legal_document SET effective_to=%s WHERE id=%s",(now,first))
@@ -320,9 +338,14 @@ class DatabaseIntegration(unittest.TestCase):
         grant="INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'SIGNUP',now())"
         with psycopg.connect(dsn,autocommit=True) as setup:
             def fixture():
+                # A short window that starts in 3 s: the purpose stays editable (not in force) during
+                # the race, so only a consent can reject the edit, and the committed rows stop
+                # overlapping any other notice once the window ends (see the wait at the end).
                 notice=setup.execute("""
                     INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from,effective_to)
-                    VALUES(%s,'PRIVACY_NOTICE',%s,'https://example.test/aviso',%s,'2020-01-01','2020-01-02') RETURNING id
+                    VALUES(%s,'PRIVACY_NOTICE',%s,'https://example.test/aviso',%s,
+                           statement_timestamp()+interval '3 seconds',statement_timestamp()+interval '3.5 seconds')
+                    RETURNING id
                 """,(uuid.uuid4(),f"c{uuid.uuid4().hex[:8]}","a"*64)).fetchone()[0]
                 purpose=setup.execute("""
                     INSERT INTO processing_purpose(public_uuid,legal_document_id,code,description,purpose_type)
@@ -369,6 +392,13 @@ class DatabaseIntegration(unittest.TestCase):
             setup.execute("UPDATE consent SET revoked_at=now() WHERE user_id=%s AND purpose_id=%s",(user,purpose))
             with self.assertRaises(psycopg.errors.CheckViolation):
                 setup.execute("UPDATE consent SET revoked_at=now() WHERE user_id=%s AND purpose_id=%s",(user,purpose))
+
+            # Let the committed short windows end so they do not overlap the seeded notice later.
+            while setup.execute("""
+                SELECT EXISTS (SELECT 1 FROM legal_document
+                                WHERE version LIKE 'c%%' AND effective_to > statement_timestamp())
+            """).fetchone()[0]:
+                time.sleep(0.25)
 
         # The application role keeps the privilege the row lock needs.
         notice=self.pg.execute("""
