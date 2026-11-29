@@ -16,39 +16,52 @@
 --   * La p. 5 redacta las casillas opcionales de forma distinta a la p. 2 («encuestas didácticas
 --     de mejora» frente a «de satisfacción»); description conserva el texto de la p. 2.
 --
--- Backend exige exactamente un documento vigente por tipo; con dos vigentes, el registro
--- responde 503 (REGISTRATION_CONFIGURATION_INVALID). Por eso, antes de insertar, la semilla
--- cuenta para cada tipo los documentos que quedarían vigentes: los que ya lo están y el suyo
--- si todavía no existe. Si serían más de uno, se detiene (23514) sin insertar ni modificar
--- nada y los nombra. Ocurre tanto si otra versión ya estaba vigente antes de cargarla como si
--- apareció después de cargarla. Cierra la versión que sobra con effective_to y repite.
--- Si estos mismos documentos ya están cargados y nada más está vigente, no cambia nada.
+-- Backend exige exactamente un documento vigente por tipo; con dos vigentes a la vez, el
+-- registro responde 503 (REGISTRATION_CONFIGURATION_INVALID). Por eso, antes de insertar, la
+-- semilla compara los intervalos de vigencia [effective_from, effective_to) de cada tipo: los
+-- documentos existentes y el suyo si todavía no existe. Si dos intervalos se superponen ahora o
+-- en el futuro (también una versión que aún no entra en vigor), se detiene (23514) sin insertar
+-- ni modificar nada y nombra los intervalos. Los intervalos contiguos, donde uno termina cuando
+-- empieza el otro, se aceptan; las superposiciones que ya terminaron se ignoran. Para resolverlo,
+-- ajusta effective_to de la versión anterior al inicio de la siguiente y repite.
+-- Si estos mismos documentos ya están cargados y no hay superposiciones, no cambia nada.
 BEGIN;
 
 DO $$
 DECLARE
-    conflicting text;
+    overlapping text;
 BEGIN
-    WITH seed(doc_type, version) AS (VALUES ('PRIVACY_NOTICE', '1.2'), ('TERMS', '1.0')),
-    would_be_current AS (
-        SELECT d.doc_type, format('%s %s (vigente desde %s)', d.doc_type, d.version, d.effective_from) AS label
-          FROM legal_document d JOIN seed USING (doc_type)
-         WHERE d.effective_from <= statement_timestamp()
-           AND (d.effective_to IS NULL OR d.effective_to > statement_timestamp())
+    -- Las fechas de inicio deben coincidir con las de los INSERT de abajo.
+    WITH seed(doc_type, version, effective_from) AS (VALUES
+        ('PRIVACY_NOTICE', '1.2', timestamptz '2026-10-20 00:00:00-06'),
+        ('TERMS', '1.0', timestamptz '2026-10-30 00:00:00-06')),
+    intervals AS (
+        SELECT d.doc_type, d.version, d.effective_from, d.effective_to, '' AS origin
+          FROM legal_document d
+         WHERE d.doc_type IN (SELECT doc_type FROM seed)
         UNION ALL
-        SELECT seed.doc_type, format('%s %s (semilla)', seed.doc_type, seed.version)
-          FROM seed
+        SELECT s.doc_type, s.version, s.effective_from, NULL, ' (semilla)'
+          FROM seed s
          WHERE NOT EXISTS (SELECT 1 FROM legal_document loaded
-                            WHERE loaded.doc_type = seed.doc_type AND loaded.version = seed.version)
+                            WHERE loaded.doc_type = s.doc_type AND loaded.version = s.version)
+    ),
+    labeled AS (
+        SELECT *, format('%s %s [%s, %s)%s', doc_type, version, effective_from,
+                         coalesce(effective_to::text, 'sin fin'), origin) AS label
+          FROM intervals
     )
-    SELECT string_agg(label, '; ' ORDER BY label)
-      INTO conflicting
-      FROM would_be_current
-     WHERE doc_type IN (SELECT doc_type FROM would_be_current GROUP BY doc_type HAVING count(*) > 1);
-    IF conflicting IS NOT NULL THEN
-        RAISE EXCEPTION 'Semilla de registro detenida: habría documentos vigentes distintos del mismo tipo: %', conflicting
+    SELECT string_agg(format('%s se superpone con %s', a.label, b.label), '; ' ORDER BY a.label, b.label)
+      INTO overlapping
+      FROM labeled a
+      JOIN labeled b ON b.doc_type = a.doc_type AND a.version < b.version
+     WHERE a.effective_from < coalesce(b.effective_to, 'infinity')
+       AND b.effective_from < coalesce(a.effective_to, 'infinity')
+       AND least(coalesce(a.effective_to, 'infinity'), coalesce(b.effective_to, 'infinity'))
+           > statement_timestamp();
+    IF overlapping IS NOT NULL THEN
+        RAISE EXCEPTION 'Semilla de registro detenida: hay vigencias superpuestas del mismo tipo: %', overlapping
             USING ERRCODE = '23514',
-                  HINT = 'Cierra la versión que sobra con effective_to y repite. Con dos documentos vigentes del mismo tipo, el registro responde 503.';
+                  HINT = 'Ajusta effective_to de la versión anterior al inicio de la siguiente (intervalos contiguos) y repite. Con dos documentos vigentes a la vez, el registro responde 503.';
     END IF;
 END;
 $$;

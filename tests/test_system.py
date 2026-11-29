@@ -403,43 +403,58 @@ class DatabaseIntegration(unittest.TestCase):
             ('OPTIONAL','SURVEYS'),('OPTIONAL','GROUP_BADGES'),
         ])  # Aggregate statistics stay out until its consent model is decided.
 
-    def test_registration_seed_stops_on_other_current_documents(self):
+    def test_registration_seed_stops_on_overlapping_validity(self):
         sql=(ROOT/"postgres/seeds/003_registration_documents.sql").read_text(encoding="utf-8")
         body=sql[sql.index("BEGIN;")+len("BEGIN;"):sql.rindex("COMMIT;")]
         seeded="""
             SELECT (SELECT count(*) FROM legal_document WHERE public_uuid::text LIKE '50000000-%%'),
                    (SELECT count(*) FROM processing_purpose WHERE public_uuid::text LIKE '50000000-%%')
         """
-        other=self.pg.execute("""
-            INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from)
-            VALUES(%s,'PRIVACY_NOTICE','otra','https://example.test/aviso',%s,now()-interval '1 day')
-            RETURNING id
-        """,(uuid.uuid4(),"a"*64)).fetchone()[0]
+        snapshot="SELECT doc_type,version,effective_from,effective_to FROM legal_document ORDER BY doc_type,version"
+        def document(doc_type,version,start,end=None):
+            return self.pg.execute("""
+                INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from,effective_to)
+                VALUES(%s,%s,%s,'https://example.test/doc',%s,%s,%s) RETURNING id
+            """,(uuid.uuid4(),doc_type,version,"a"*64,start,end)).fetchone()[0]
+        def stopped(*fragments):
+            before=self.pg.execute(snapshot).fetchall()
+            with self.assertRaises(psycopg.errors.CheckViolation) as raised:
+                with self.pg.transaction():
+                    self.pg.execute(body)
+            message=str(raised.exception)
+            self.assertIn("vigencias superpuestas del mismo tipo",message)
+            for fragment in fragments:
+                self.assertIn(fragment,message)
+            self.assertEqual(self.pg.execute(snapshot).fetchall(),before)  # Nothing partial.
+        now=datetime.now(timezone.utc)
 
-        with self.assertRaises(psycopg.errors.CheckViolation) as raised:
-            with self.pg.transaction():
-                self.pg.execute(body)
-        self.assertIn("documentos vigentes distintos del mismo tipo",str(raised.exception))
-        self.assertIn("PRIVACY_NOTICE 1.2 (semilla); PRIVACY_NOTICE otra",str(raised.exception))
-        self.assertEqual(self.pg.execute(seeded).fetchone(),(0,0))  # Nothing partial, not even TERMS.
+        current=document('PRIVACY_NOTICE','otra',now-timedelta(days=1))
+        stopped("PRIVACY_NOTICE 1.2 [","(semilla) se superpone con PRIVACY_NOTICE otra [")
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(0,0))
 
-        self.pg.execute("UPDATE legal_document SET effective_to=now() WHERE id=%s",(other,))
+        # A version that only takes effect in the future also overlaps the open-ended seed version.
+        self.pg.execute("UPDATE legal_document SET effective_to=now() WHERE id=%s",(current,))
+        future=document('PRIVACY_NOTICE','futura',now+timedelta(days=30))
+        stopped("se superpone con PRIVACY_NOTICE futura [")
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(0,0))
+
+        # Without overlaps (the closed one ended already) it loads, and a rerun is a no-op.
+        self.pg.execute("DELETE FROM legal_document WHERE id=%s",(future,))
         self.pg.execute(body)
-        self.pg.execute(body)  # Same documents loaded and nothing else current: a no-op.
+        loaded=self.pg.execute(snapshot).fetchall()
+        self.pg.execute(body)
+        self.assertEqual(self.pg.execute(snapshot).fetchall(),loaded)
         self.assertEqual(self.pg.execute(seeded).fetchone(),(2,7))
 
-        # Another current version that appears after loading is reported, and nothing changes.
-        self.pg.execute("""
-            INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from)
-            VALUES(%s,'TERMS','otra','https://example.test/terminos',%s,now()-interval '1 day')
-        """,(uuid.uuid4(),"b"*64))
-        snapshot="SELECT doc_type,version,effective_to FROM legal_document ORDER BY doc_type,version"
+        # A future version added after loading is reported, and nothing changes.
+        start=now+timedelta(days=10)
+        document('TERMS','siguiente',start)
+        stopped("TERMS 1.0 [","se superpone con TERMS siguiente [")
+
+        # Contiguous intervals are accepted: the seeded version ends when the next one starts.
+        self.pg.execute("UPDATE legal_document SET effective_to=%s WHERE doc_type='TERMS' AND version='1.0'",(start,))
         before=self.pg.execute(snapshot).fetchall()
-        with self.assertRaises(psycopg.errors.CheckViolation) as raised:
-            with self.pg.transaction():
-                self.pg.execute(body)
-        self.assertIn("TERMS 1.0 (vigente desde",str(raised.exception))
-        self.assertIn("TERMS otra (vigente desde",str(raised.exception))
+        self.pg.execute(body)
         self.assertEqual(self.pg.execute(snapshot).fetchall(),before)
         self.assertEqual(self.pg.execute(seeded).fetchone(),(2,7))
 
