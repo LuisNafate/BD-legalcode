@@ -2,7 +2,7 @@
 
 ![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-336791)
 ![MongoDB 8](https://img.shields.io/badge/MongoDB-8.0-47A248)
-![Migraciones](https://img.shields.io/badge/migraciones-12-087744)
+![Migraciones](https://img.shields.io/badge/migraciones-13-087744)
 
 Persistencia de cursos de derecho digital, aprendizaje, constancias y diagnósticos normativos. Implementa las 43 tablas del reporte v2, una tabla adicional de idempotencia y siete colecciones documentales.
 
@@ -20,6 +20,7 @@ Persistencia de cursos de derecho digital, aprendizaje, constancias y diagnósti
 | Publicación, inmutabilidad y evidencia | 010 |
 | Inicio de intentos y registro idempotente de respuestas | 011 |
 | Integridad operativa y programación de cancelaciones | 012 |
+| Inmutabilidad de finalidades con consentimientos | 013 |
 | MongoDB | Siete validadores estrictos, índices y TTL |
 | Comprobaciones | Suites SQL e integración PostgreSQL 17–MongoDB 8 |
 
@@ -58,7 +59,7 @@ python -m pip install -r requirements.txt
 python tools/migrate.py
 ```
 
-El migrador serializa los despliegues, registra cada archivo aplicado y rechaza cambios de hash en archivos previamente aplicados. Los scripts 001–012 conservan la ruta `postgres/migrations/draft/` usada por el primer hito. En bases que aplicaron manualmente 001–004, compara el esquema antes de incorporar el registro técnico. Ejecuta el migrador sobre una base vacía o con su historial técnico.
+El migrador serializa los despliegues, registra cada archivo aplicado y rechaza cambios de hash en archivos previamente aplicados. Los scripts 001–013 conservan la ruta `postgres/migrations/draft/` usada por el primer hito. En bases que aplicaron manualmente 001–004, compara el esquema antes de incorporar el registro técnico. Ejecuta el migrador sobre una base vacía o con su historial técnico.
 
 Aplica los catálogos y metadatos de los tres cursos desde PostgreSQL:
 
