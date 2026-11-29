@@ -55,4 +55,18 @@ En Supabase, la combinación de RLS sin políticas del reporte bloquearía al ro
 
 Mantén dumps coordinados de ambos motores y un registro externo de su fecha, esquema y últimos eventos de outbox. Cifra los respaldos en el almacén y verifica la recuperación en un entorno aislado. Tras restaurar, reaplica el ledger externo de supresiones antes de permitir acceso, reproduce eventos pendientes y ejecuta reconciliación. Comprueba UUID, hashes, conteos y archivos. Los objetivos de recuperación del reporte se miden en ese ensayo operativo.
 
+Con la restauración aislada, apunta las variables libpq `PGHOST`, `PGDATABASE` y
+`PGUSER` a esa copia y usa un archivo de contraseñas con permisos restringidos.
+Obtén del almacén externo el listado vigente de UUID suprimidos como un arreglo
+JSON y su SHA-256 de una fuente de confianza externa al respaldo.
+
+```powershell
+python postgres/maintenance/verify_restored_suppressions.py ledger.json --sha256 $huellaExterna
+```
+
+El verificador consulta solo PostgreSQL. Sale con código 1 si reaparecen datos
+relacionales de una cuenta suprimida y con código 2 si falla la validación del
+ledger o la consulta. Un código 0 permite continuar con las comprobaciones de
+MongoDB, almacenamiento de objetos y sesiones antes de reabrir el servicio.
+
 El comando `run-tests.ps1` verifica el esquema en motores 17/8. Incluye publicación, banco, historial inmutable, idempotencia, vidas, progreso, maestría, constancias, dueño de auditoría, snapshots, errores de importación, plazos, supresión, esquemas MongoDB y exclusión de trabajadores concurrentes. Las pruebas HTTP, correo real, permisos del proveedor, almacenamiento y restauración se verifican al integrar Backend.

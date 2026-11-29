@@ -25,6 +25,9 @@ def module(name, path):
 installer = module("install_mongo", ROOT / "mongodb/schemas/install.py")
 documents = module("documents", ROOT / "tools/documents.py")
 migrator = module("migrate", ROOT / "tools/migrate.py")
+restore_check = module(
+    "restore_check", ROOT / "postgres/maintenance/verify_restored_suppressions.py"
+)
 
 
 class DatabaseIntegration(unittest.TestCase):
@@ -245,6 +248,10 @@ class DatabaseIntegration(unittest.TestCase):
 
     def test_privacy_calendar_and_close(self):
         user=self.account()
+        account_uuid = self.pg.execute(
+            "SELECT public_uuid FROM user_account WHERE id=%s", (user,)
+        ).fetchone()[0]
+        self.assertEqual(restore_check.unsuppressed_count(self.pg, [account_uuid]), 1)
         self.pg.execute("INSERT INTO non_working_day VALUES('2026-12-07','Synthetic holiday')")
         self.assertEqual(str(self.pg.execute("SELECT add_working_days('2026-12-04',1)").fetchone()[0]),"2026-12-08")
         request=self.pg.execute("""
@@ -266,6 +273,7 @@ class DatabaseIntegration(unittest.TestCase):
                 postgres_done=true,mongo_done=true,files_done=true WHERE id=%s
         """,(request,))
         self.pg.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        self.assertEqual(restore_check.unsuppressed_count(self.pg, [account_uuid]), 0)
 
     def test_consented_purpose_is_historical_evidence(self):
         user=self.account()
