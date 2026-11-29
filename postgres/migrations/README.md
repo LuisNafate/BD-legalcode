@@ -17,3 +17,6 @@ las constancias existentes.
 
 `017_lex_dialog.sql` agrega los UUID públicos e instala una guía inicial en
 los contextos que aún carecen de raíz publicada.
+
+`018_purpose_evidence.sql` impide cambiar o eliminar una finalidad que ya
+tiene consentimientos; los cambios se publican en una nueva versión del Aviso.

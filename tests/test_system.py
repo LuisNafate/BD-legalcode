@@ -267,6 +267,52 @@ class DatabaseIntegration(unittest.TestCase):
         """,(request,))
         self.pg.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
+    def test_consented_purpose_is_historical_evidence(self):
+        user=self.account()
+        def notice(version, start):
+            return self.pg.execute("""
+                INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from)
+                VALUES(%s,'PRIVACY_NOTICE',%s,'https://example.test/aviso',%s,%s) RETURNING id
+            """,(uuid.uuid4(),version,"a"*64,start)).fetchone()[0]
+        def purpose(document, code, description):
+            return self.pg.execute("""
+                INSERT INTO processing_purpose(public_uuid,legal_document_id,code,description,purpose_type)
+                VALUES(%s,%s,%s,%s,'REQUIRED') RETURNING id
+            """,(uuid.uuid4(),document,code,description)).fetchone()[0]
+        now=datetime.now(timezone.utc)
+        first=notice('t-1',now-timedelta(days=1))
+        consented=purpose(first,'ACCOUNT','Synthetic account purpose')
+        unconsented=purpose(first,'DRAFT','Synthetic draft purpose')
+        consent=self.pg.execute("""
+            INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'SIGNUP',now()) RETURNING id
+        """,(user,consented)).fetchone()[0]
+
+        for change in ("description='Changed'","code='RENAMED'","purpose_type='OPTIONAL'",
+                       "public_uuid=gen_random_uuid()"):
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                with self.pg.transaction():
+                    self.pg.execute(f"UPDATE processing_purpose SET {change} WHERE id=%s",(consented,))
+        self.rejected("DELETE FROM processing_purpose WHERE id=%s",(consented,))
+        self.pg.execute("UPDATE processing_purpose SET code=code WHERE id=%s",(consented,))  # Idempotent reruns.
+        self.pg.execute("UPDATE processing_purpose SET description='Corrected' WHERE id=%s",(unconsented,))
+
+        # A changed purpose is published under a new notice version; the old evidence stays intact.
+        self.pg.execute("UPDATE legal_document SET effective_to=%s WHERE id=%s",(now,first))
+        second=notice('t-2',now)
+        replacement=purpose(second,'ACCOUNT','Synthetic account purpose, revised')
+        self.pg.execute("UPDATE consent SET revoked_at=now() WHERE id=%s",(consent,))
+        self.pg.execute("""
+            INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'PROFILE',now())
+        """,(user,replacement))
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            with self.pg.transaction():
+                self.pg.execute("UPDATE processing_purpose SET description='Changed' WHERE id=%s",(consented,))
+        self.assertEqual(self.pg.execute("""
+            SELECT d.version,p.description,c.revoked_at IS NOT NULL FROM consent c
+            JOIN processing_purpose p ON p.id=c.purpose_id JOIN legal_document d ON d.id=p.legal_document_id
+            WHERE c.id=%s
+        """,(consent,)).fetchone(),('t-1','Synthetic account purpose',True))
+
     def test_mongo_strict_and_checksum(self):
         now=datetime.now(timezone.utc)
         event={"event_uuid":uuid.uuid4(),"event_type":"test.event","processed_at":now,"expires_at":now+timedelta(days=7)}
