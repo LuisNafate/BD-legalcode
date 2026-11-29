@@ -10,3 +10,7 @@ deshabilitada.
 
 `014_certificate_folio.sql` inicializa la secuencia de folios a partir de
 las constancias existentes.
+
+`015_audit_folio.sql` hace lo mismo para los reportes del auditor.
+
+`016_privacy_intake.sql` agrega el detalle y organiza los folios de privacidad.
