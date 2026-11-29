@@ -350,18 +350,28 @@ class DatabaseIntegration(unittest.TestCase):
         with self.assertRaises(psycopg.errors.CheckViolation) as raised:
             with self.pg.transaction():
                 self.pg.execute(body)
-        self.assertIn("documentos vigentes distintos: PRIVACY_NOTICE otra",str(raised.exception))
+        self.assertIn("documentos vigentes distintos del mismo tipo",str(raised.exception))
+        self.assertIn("PRIVACY_NOTICE 1.2 (semilla); PRIVACY_NOTICE otra",str(raised.exception))
         self.assertEqual(self.pg.execute(seeded).fetchone(),(0,0))  # Nothing partial, not even TERMS.
 
         self.pg.execute("UPDATE legal_document SET effective_to=now() WHERE id=%s",(other,))
         self.pg.execute(body)
+        self.pg.execute(body)  # Same documents loaded and nothing else current: a no-op.
         self.assertEqual(self.pg.execute(seeded).fetchone(),(2,7))
-        # Once loaded, a rerun is a no-op even if another current version appears later.
+
+        # Another current version that appears after loading is reported, and nothing changes.
         self.pg.execute("""
             INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from)
             VALUES(%s,'TERMS','otra','https://example.test/terminos',%s,now()-interval '1 day')
         """,(uuid.uuid4(),"b"*64))
-        self.pg.execute(body)
+        snapshot="SELECT doc_type,version,effective_to FROM legal_document ORDER BY doc_type,version"
+        before=self.pg.execute(snapshot).fetchall()
+        with self.assertRaises(psycopg.errors.CheckViolation) as raised:
+            with self.pg.transaction():
+                self.pg.execute(body)
+        self.assertIn("TERMS 1.0 (vigente desde",str(raised.exception))
+        self.assertIn("TERMS otra (vigente desde",str(raised.exception))
+        self.assertEqual(self.pg.execute(snapshot).fetchall(),before)
         self.assertEqual(self.pg.execute(seeded).fetchone(),(2,7))
 
     def test_mongo_strict_and_checksum(self):
