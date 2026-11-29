@@ -16,9 +16,34 @@
 --   * La p. 5 redacta las casillas opcionales de forma distinta a la p. 2 («encuestas didácticas
 --     de mejora» frente a «de satisfacción»); description conserva el texto de la p. 2.
 --
--- Si la base ya tiene otra versión vigente del mismo tipo, ciérrala con effective_to antes de
--- usar el registro: Backend exige exactamente un documento vigente por tipo.
+-- Backend exige exactamente un documento vigente por tipo; con dos vigentes, el registro
+-- responde 503 (REGISTRATION_CONFIGURATION_INVALID). Por eso, si la semilla todavía no cargó
+-- su versión de un tipo y la base ya tiene otra versión vigente de ese tipo, se detiene antes
+-- de insertar nada (23514). Cierra antes esa versión con effective_to o usa una base nueva.
+-- Si estos mismos documentos ya están cargados, volver a ejecutarla no cambia nada.
 BEGIN;
+
+DO $$
+DECLARE
+    conflicting text;
+BEGIN
+    SELECT string_agg(
+               format('%s %s (vigente desde %s)', d.doc_type, d.version, d.effective_from),
+               '; ' ORDER BY d.doc_type, d.version)
+      INTO conflicting
+      FROM (VALUES ('PRIVACY_NOTICE', '1.2'), ('TERMS', '1.0')) AS seed(doc_type, version)
+      JOIN legal_document d ON d.doc_type = seed.doc_type AND d.version <> seed.version
+     WHERE d.effective_from <= statement_timestamp()
+       AND (d.effective_to IS NULL OR d.effective_to > statement_timestamp())
+       AND NOT EXISTS (SELECT 1 FROM legal_document loaded
+                        WHERE loaded.doc_type = seed.doc_type AND loaded.version = seed.version);
+    IF conflicting IS NOT NULL THEN
+        RAISE EXCEPTION 'Semilla de registro detenida: ya hay documentos vigentes distintos: %', conflicting
+            USING ERRCODE = '23514',
+                  HINT = 'Cierra esas versiones con effective_to o usa una base nueva. Con dos documentos vigentes del mismo tipo, el registro responde 503.';
+    END IF;
+END;
+$$;
 
 INSERT INTO legal_document (public_uuid, doc_type, version, url, sha256, effective_from) VALUES
     ('50000000-0000-4000-8000-000000000001', 'PRIVACY_NOTICE', '1.2',

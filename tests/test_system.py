@@ -334,6 +334,36 @@ class DatabaseIntegration(unittest.TestCase):
             ('OPTIONAL','SURVEYS'),('OPTIONAL','GROUP_BADGES'),
         ])  # Aggregate statistics stay out until its consent model is decided.
 
+    def test_registration_seed_stops_on_other_current_documents(self):
+        sql=(ROOT/"postgres/seeds/003_registration_documents.sql").read_text(encoding="utf-8")
+        body=sql[sql.index("BEGIN;")+len("BEGIN;"):sql.rindex("COMMIT;")]
+        seeded="""
+            SELECT (SELECT count(*) FROM legal_document WHERE public_uuid::text LIKE '50000000-%%'),
+                   (SELECT count(*) FROM processing_purpose WHERE public_uuid::text LIKE '50000000-%%')
+        """
+        other=self.pg.execute("""
+            INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from)
+            VALUES(%s,'PRIVACY_NOTICE','otra','https://example.test/aviso',%s,now()-interval '1 day')
+            RETURNING id
+        """,(uuid.uuid4(),"a"*64)).fetchone()[0]
+
+        with self.assertRaises(psycopg.errors.CheckViolation) as raised:
+            with self.pg.transaction():
+                self.pg.execute(body)
+        self.assertIn("documentos vigentes distintos: PRIVACY_NOTICE otra",str(raised.exception))
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(0,0))  # Nothing partial, not even TERMS.
+
+        self.pg.execute("UPDATE legal_document SET effective_to=now() WHERE id=%s",(other,))
+        self.pg.execute(body)
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(2,7))
+        # Once loaded, a rerun is a no-op even if another current version appears later.
+        self.pg.execute("""
+            INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from)
+            VALUES(%s,'TERMS','otra','https://example.test/terminos',%s,now()-interval '1 day')
+        """,(uuid.uuid4(),"b"*64))
+        self.pg.execute(body)
+        self.assertEqual(self.pg.execute(seeded).fetchone(),(2,7))
+
     def test_mongo_strict_and_checksum(self):
         now=datetime.now(timezone.utc)
         event={"event_uuid":uuid.uuid4(),"event_type":"test.event","processed_at":now,"expires_at":now+timedelta(days=7)}
