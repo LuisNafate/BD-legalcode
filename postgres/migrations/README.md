@@ -14,3 +14,6 @@ las constancias existentes.
 `015_audit_folio.sql` hace lo mismo para los reportes del auditor.
 
 `016_privacy_intake.sql` agrega el detalle y organiza los folios de privacidad.
+
+`017_lex_dialog.sql` agrega los UUID públicos e instala una guía inicial en
+los contextos que aún carecen de raíz publicada.
