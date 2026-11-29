@@ -1,8 +1,13 @@
 """Integration tests against disposable PostgreSQL 17 and MongoDB 8 databases."""
 import copy
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -598,6 +603,26 @@ class DatabaseIntegration(unittest.TestCase):
             bad.pop("_id",None)
             with self.subTest(collection=name), self.assertRaises(WriteError):
                 self.mongo[name].insert_one(bad)
+        snapshot_owner = examples["audit_run_snapshots"]["owner_user_uuid"]
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "ledger.json"
+            for target, expected in [(snapshot_owner, 1), (uuid.uuid4(), 0)]:
+                raw = json.dumps([str(target)]).encode()
+                ledger.write_bytes(raw)
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "postgres/maintenance/verify_restored_mongo.py"),
+                        str(ledger), "--sha256", hashlib.sha256(raw).hexdigest(),
+                        "--database", self.mongo_name,
+                    ],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertNotIn(str(target), result.stdout)
+        self.assertEqual(
+            self.mongo.audit_run_snapshots.count_documents({"owner_user_uuid": snapshot_owner}), 1
+        )
         template={**common,**examples["audit_template_versions"]}
         template["questions"][0]["show_if"]=[{"question_id":"q1","option_id":"0"}]
         template["checksum"]=documents.checksum(template)

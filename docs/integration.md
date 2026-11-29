@@ -62,11 +62,13 @@ JSON y su SHA-256 de una fuente de confianza externa al respaldo.
 
 ```powershell
 python postgres/maintenance/verify_restored_suppressions.py ledger.json --sha256 $huellaExterna
+python postgres/maintenance/verify_restored_mongo.py ledger.json --sha256 $huellaExterna --database $copiaMongo
 ```
 
-El verificador consulta solo PostgreSQL. Sale con código 1 si reaparecen datos
-relacionales de una cuenta suprimida y con código 2 si falla la validación del
-ledger o la consulta. Un código 0 permite continuar con las comprobaciones de
-MongoDB, almacenamiento de objetos y sesiones antes de reabrir el servicio.
+Configura `MONGO_URI` con el acceso de lectura a la restauración aislada.
+Cada verificador sale con código 1 si reaparecen datos de una cuenta suprimida
+y con código 2 si falla la validación del ledger o la consulta. El de MongoDB
+comprueba la colección `audit_run_snapshots`. Un código 0 en ambos permite
+continuar con las comprobaciones de almacenamiento de objetos y sesiones antes de reabrir el servicio.
 
 El comando `run-tests.ps1` verifica el esquema en motores 17/8. Incluye publicación, banco, historial inmutable, idempotencia, vidas, progreso, maestría, constancias, dueño de auditoría, snapshots, errores de importación, plazos, supresión, esquemas MongoDB y exclusión de trabajadores concurrentes. Las pruebas HTTP, correo real, permisos del proveedor, almacenamiento y restauración se verifican al integrar Backend.
