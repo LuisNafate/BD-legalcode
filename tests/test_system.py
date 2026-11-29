@@ -313,6 +313,27 @@ class DatabaseIntegration(unittest.TestCase):
             WHERE c.id=%s
         """,(consent,)).fetchone(),('t-1','Synthetic account purpose',True))
 
+    def test_registration_seed_is_idempotent(self):
+        sql=(ROOT/"postgres/seeds/003_registration_documents.sql").read_text(encoding="utf-8")
+        body=sql[sql.index("BEGIN;")+len("BEGIN;"):sql.rindex("COMMIT;")]  # Keep the test transaction open.
+        for _ in range(2):
+            self.pg.execute(body)
+        self.assertEqual(self.pg.execute("""
+            SELECT doc_type,version,url FROM legal_document
+            WHERE public_uuid IN ('50000000-0000-4000-8000-000000000001','50000000-0000-4000-8000-000000000002')
+            ORDER BY doc_type
+        """).fetchall(),[('PRIVACY_NOTICE','1.2','https://legalcode.upchiapas.edu.mx/privacidad'),
+                         ('TERMS','1.0','https://example.test/legalcode/terminos/1.0')])
+        purposes=self.pg.execute("""
+            SELECT p.purpose_type,p.code FROM processing_purpose p JOIN legal_document d ON d.id=p.legal_document_id
+            WHERE d.doc_type='PRIVACY_NOTICE' AND d.version='1.2' ORDER BY p.purpose_type DESC,p.public_uuid
+        """).fetchall()
+        self.assertEqual(purposes,[
+            ('REQUIRED','ACCOUNT'),('REQUIRED','PLATFORM_ACCESS'),('REQUIRED','TEACHER_EVALUATION'),
+            ('REQUIRED','COMPLIANCE_REPORTS'),('REQUIRED','ARCO_REQUESTS'),
+            ('OPTIONAL','SURVEYS'),('OPTIONAL','GROUP_BADGES'),
+        ])  # Aggregate statistics stay out until its consent model is decided.
+
     def test_mongo_strict_and_checksum(self):
         now=datetime.now(timezone.utc)
         event={"event_uuid":uuid.uuid4(),"event_type":"test.event","processed_at":now,"expires_at":now+timedelta(days=7)}

@@ -67,6 +67,8 @@ Aplica los catálogos y metadatos de los tres cursos desde PostgreSQL:
 # Con psql configurado para conectarse al entorno de destino.
 psql -X -v ON_ERROR_STOP=1 -f postgres/seeds/001_catalogs.sql
 psql -X -v ON_ERROR_STOP=1 -f postgres/seeds/002_courses.sql
+# Solo desarrollo: Aviso 1.2, Términos 1.0 y finalidades del registro.
+psql -X -v ON_ERROR_STOP=1 -f postgres/seeds/003_registration_documents.sql
 python mongodb/schemas/install.py --database legalcode
 ```
 
