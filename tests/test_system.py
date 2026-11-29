@@ -313,6 +313,75 @@ class DatabaseIntegration(unittest.TestCase):
             WHERE c.id=%s
         """,(consent,)).fetchone(),('t-1','Synthetic account purpose',True))
 
+    def test_consent_and_purpose_edit_are_serialized(self):
+        import threading, time
+        dsn=os.environ["POSTGRES_DSN"]
+        edit="UPDATE processing_purpose SET description='Texto editado' WHERE id=%s"
+        grant="INSERT INTO consent(user_id,purpose_id,channel,granted_at) VALUES(%s,%s,'SIGNUP',now())"
+        with psycopg.connect(dsn,autocommit=True) as setup:
+            def fixture():
+                notice=setup.execute("""
+                    INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from,effective_to)
+                    VALUES(%s,'PRIVACY_NOTICE',%s,'https://example.test/aviso',%s,'2020-01-01','2020-01-02') RETURNING id
+                """,(uuid.uuid4(),f"c{uuid.uuid4().hex[:8]}","a"*64)).fetchone()[0]
+                purpose=setup.execute("""
+                    INSERT INTO processing_purpose(public_uuid,legal_document_id,code,description,purpose_type)
+                    VALUES(%s,%s,'ACCOUNT','Texto original','REQUIRED') RETURNING id
+                """,(uuid.uuid4(),notice)).fetchone()[0]
+                user=setup.execute("""
+                    INSERT INTO user_account(public_uuid,email,full_name,password_hash,adult_declared_at)
+                    VALUES(%s,%s,'Synthetic Test','!synthetic',now()) RETURNING id
+                """,(uuid.uuid4(),f"{uuid.uuid4()}@example.test")).fetchone()[0]
+                return purpose,user
+            def race(first_sql,first_args,second_sql,second_args):
+                outcome={}
+                with psycopg.connect(dsn) as first,psycopg.connect(dsn) as second:
+                    first.execute(first_sql,first_args)
+                    def run():
+                        try:
+                            second.execute(second_sql,second_args); second.commit(); outcome["error"]=None
+                        except psycopg.Error as error:
+                            second.rollback(); outcome["error"]=error
+                    worker=threading.Thread(target=run); worker.start(); time.sleep(1)
+                    outcome["blocked"]=worker.is_alive() and setup.execute(
+                        "SELECT wait_event_type='Lock' FROM pg_stat_activity WHERE pid=%s",
+                        (second.info.backend_pid,)).fetchone()[0]
+                    first.commit(); worker.join(timeout=15)
+                return outcome
+            def state(purpose):
+                return setup.execute("""
+                    SELECT description,(SELECT count(*) FROM consent WHERE purpose_id=p.id)
+                    FROM processing_purpose p WHERE id=%s""",(purpose,)).fetchone()
+
+            purpose,user=fixture()  # The consent starts first: the edit waits and is then rejected.
+            outcome=race(grant,(user,purpose),edit,(purpose,))
+            self.assertTrue(outcome["blocked"])
+            self.assertIsInstance(outcome["error"],psycopg.errors.CheckViolation)
+            self.assertEqual(state(purpose),("Texto original",1))
+
+            purpose,user=fixture()  # The edit starts first: the consent waits for the committed text.
+            outcome=race(edit,(purpose,),grant,(user,purpose))
+            self.assertTrue(outcome["blocked"])
+            self.assertIsNone(outcome["error"])
+            self.assertEqual(state(purpose),("Texto editado",1))
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                setup.execute("UPDATE processing_purpose SET description='Otra' WHERE id=%s",(purpose,))
+            setup.execute("UPDATE consent SET revoked_at=now() WHERE user_id=%s AND purpose_id=%s",(user,purpose))
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                setup.execute("UPDATE consent SET revoked_at=now() WHERE user_id=%s AND purpose_id=%s",(user,purpose))
+
+        # The application role keeps the privilege the row lock needs.
+        notice=self.pg.execute("""
+            INSERT INTO legal_document(public_uuid,doc_type,version,url,sha256,effective_from,effective_to)
+            VALUES(%s,'PRIVACY_NOTICE','app-role','https://example.test/aviso',%s,'2020-01-01','2020-01-02') RETURNING id
+        """,(uuid.uuid4(),"a"*64)).fetchone()[0]
+        purpose=self.pg.execute("""
+            INSERT INTO processing_purpose(public_uuid,legal_document_id,code,description,purpose_type)
+            VALUES(%s,%s,'ACCOUNT','App role','REQUIRED') RETURNING id""",(uuid.uuid4(),notice)).fetchone()[0]
+        user=self.account()
+        self.pg.execute("SET LOCAL ROLE legalcode_app")
+        self.pg.execute(grant,(user,purpose))
+
     def test_registration_seed_is_idempotent(self):
         sql=(ROOT/"postgres/seeds/003_registration_documents.sql").read_text(encoding="utf-8")
         body=sql[sql.index("BEGIN;")+len("BEGIN;"):sql.rindex("COMMIT;")]  # Keep the test transaction open.
