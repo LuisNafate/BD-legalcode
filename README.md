@@ -89,3 +89,7 @@ La API autoriza por propietario, evalúa `answer_spec` en servidor y usa proyecc
 ## Referencia
 
 El modelo implementa el reporte técnico LegalCode v2.0 entregado el 01/11/2026, junto con los acuerdos posteriores de identidad e idempotencia. La aplicación completa requiere conectar servicios HTTP, workers, almacenamiento y correo a estos contratos. La recuperación de respaldos y la supresión entre almacenes se ensayan con esos servicios durante la integración.
+
+## Licencia
+
+El código original de LegalCode se distribuye bajo la [licencia MIT](LICENSE). La marca, los documentos legales y los materiales de terceros conservan sus derechos y condiciones de uso.
